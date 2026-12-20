@@ -92,7 +92,8 @@ export async function onRequestGet(ctx: Ctx): Promise<Response> {
     const { res, index } = await fetchFirstOk(p.urls, {
       headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
     });
-    const out = new Response(await res.arrayBuffer(), {
+    const body = await res.arrayBuffer();
+    const out = new Response(body, {
       status: res.status,
       headers: {
         'content-type': 'application/json; charset=utf-8',
@@ -106,9 +107,9 @@ export async function onRequestGet(ctx: Ctx): Promise<Response> {
     if (staleKey && res.ok) {
       const headers = new Headers(out.headers);
       headers.set('cache-control', `public, max-age=${STALE_TTL}`);
-      ctx.waitUntil(cache.put(staleKey, new Response(out.clone().body, { headers })));
+      ctx.waitUntil(cache.put(staleKey, new Response(body, { headers })));
     }
-    return withAge(out);
+    return await withAge(out);
   } catch (e) {
     console.error(e);
     const stale = staleKey && (await cache.match(staleKey));
@@ -117,18 +118,18 @@ export async function onRequestGet(ctx: Ctx): Promise<Response> {
       headers.set('cache-control', 'no-store');
       headers.set('x-provider', `${stale.headers.get('x-provider') ?? '?'} (dados em cache)`);
       headers.set('x-stale', '1');
-      return withAge(new Response(stale.body, { headers }));
+      return await withAge(new Response(await stale.arrayBuffer(), { headers }));
     }
     return json({ error: 'upstream_unavailable', detail: e instanceof Error ? e.message : String(e) }, 502);
   }
 }
 
 /** Junta a idade dos dados em segundos, medida aqui para não depender do relógio do visitante. */
-function withAge(res: Response): Response {
+async function withAge(res: Response): Promise<Response> {
   const headers = new Headers(res.headers);
   const at = Number(headers.get('x-fetched-at'));
   if (at) headers.set('x-data-age', String(Math.max(0, Math.round((Date.now() - at) / 1000))));
-  return new Response(res.body, { status: res.status, headers });
+  return new Response(await res.arrayBuffer(), { status: res.status, headers });
 }
 
 /** Reserva uma consulta no orçamento. Sem contador disponível não gasta: falha fechada. */

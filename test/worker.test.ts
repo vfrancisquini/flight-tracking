@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { onRequestGet } from '../functions/api/[[path]]';
-import { blockedUntil, fetchFirstOk } from '../src/shared/providers';
+import { blocked, fetchFirstOk } from '../src/shared/providers';
 
 const cacheStore = new Map<string, Response>();
 vi.stubGlobal('caches', {
@@ -18,7 +18,7 @@ const ctx = (path: string) => {
 afterEach(() => {
   vi.restoreAllMocks();
   cacheStore.clear();
-  blockedUntil.clear();
+  blocked.clear();
   vi.useRealTimers();
 });
 
@@ -88,7 +88,7 @@ describe('Worker /api', () => {
       .mockResolvedValueOnce(new Response('', { status: 429 }))
       .mockResolvedValueOnce(new Response('', { status: 403 }))
       .mockResolvedValueOnce(new Response('{"ac":[]}'));
-    const { res, index } = await fetchFirstOk(['https://a.test/x', 'https://b.test/x'], {}, 1000, 0);
+    const { res, index } = await fetchFirstOk(['https://a.test/x', 'https://b.test/x'], {}, 1000, [0]);
     expect([res.status, index]).toEqual([200, 0]);
     expect(String(spy.mock.calls[2]?.[0])).toBe('https://a.test/x');
   });
@@ -96,7 +96,7 @@ describe('Worker /api', () => {
   it('não insiste numa fonte que recusou (403) e explica o motivo', async () => {
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<b>error code:</b> 1010', { status: 403 }));
     await expect(fetchFirstOk(['https://a.test/x'])).rejects.toThrow('HTTP 403 (error code: 1010)');
-    await expect(fetchFirstOk(['https://a.test/x'])).rejects.toThrow('em pausa');
+    await expect(fetchFirstOk(['https://a.test/x'])).rejects.toThrow('em pausa: HTTP 403 (error code: 1010)');
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
