@@ -16,7 +16,8 @@ import { Toast } from './toast';
 import type { Aircraft } from './types';
 
 const POLL_MS = 10_000;
-const STALE_MS = 60_000;
+/** Aguenta falhas passageiras das fontes sem o avião sumir; o estado avisa que os dados são antigos. */
+const STALE_MS = 120_000;
 const FALLBACK_VIEW = { center: [-46.63, -23.55] as [number, number], zoom: 7 }; // São Paulo
 
 /** Vista inicial vinda da URL: ?lat=38.8777&lon=-9.0815&z=10 (tem prioridade sobre a localização). */
@@ -56,7 +57,8 @@ let layer: AircraftLayer;
 let routeLayer: RouteLayer;
 let locationNote = '';
 let lastProvider = '—';
-let lastOkAt = 0;
+let lastDataAt = 0;
+let stale = false;
 let truncated = false;
 let lastError: string | null = null;
 
@@ -68,12 +70,13 @@ async function refresh(): Promise<void> {
   );
   truncated = q.truncated;
   try {
-    const { aircraft, provider } = await fetchLive(q);
+    const { aircraft, provider, ageS, stale: isStale } = await fetchLive(q);
     store.upsert(aircraft);
     store.prune(Date.now(), STALE_MS);
     for (const a of aircraft) if (a.callsign && !a.onGround) routes.want(a.callsign);
     lastProvider = provider;
-    lastOkAt = Date.now();
+    lastDataAt = Date.now() - ageS * 1000;
+    stale = isStale;
     lastError = null;
     layer.render();
   } catch (e) {
@@ -86,12 +89,13 @@ async function refresh(): Promise<void> {
 
 function renderStatus(): void {
   const parts = [`✈ ${store.size}`, `fonte: ${lastProvider}`];
-  if (lastOkAt) parts.push(`atualizado há ${fmtAge(lastOkAt)}`);
+  if (lastDataAt) parts.push(`atualizado há ${fmtAge(lastDataAt)}`);
   if (DATA_MODE === 'direct') parts.push('modo direto');
   if (locationNote) parts.push(locationNote);
   statusEl.textContent = parts.join(' · ');
-  statusEl.classList.toggle('warn', truncated || !!lastError);
+  statusEl.classList.toggle('warn', truncated || stale || !!lastError);
   if (lastError) statusEl.textContent += ` · ⚠ ${lastError}`;
+  else if (stale) statusEl.textContent += ' · ⚠ fonte ocupada, posições podem estar atrasadas';
   else if (truncated) statusEl.textContent += ' · aproxime o mapa para ver todos os voos da área';
 }
 

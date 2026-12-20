@@ -32,7 +32,7 @@ por isso o navegador as chama diretamente, cada visitante com o seu próprio lim
 
 | Rota | O que faz | Cache na edge |
 |---|---|---|
-| `GET /api/live?lat=&lon=&dist=` | Aviões num raio (NM, máx. 250) | 5 s (+ cópia de 2 min usada se todas as fontes falharem) |
+| `GET /api/live?lat=&lon=&dist=` | Aviões num raio (NM, máx. 250) | 5 s (+ cópia de 2 min usada se todas as fontes falharem; `x-stale` e `x-data-age` avisam o painel) |
 | `GET /api/callsign/:cs` | Procura um voo pelo callsign, no mundo todo (para a busca) | 10 s |
 | `GET /api/hex/:hex` | Procura uma aeronave pelo código ICAO 24-bit (para a busca) | 10 s |
 | `GET /api/geo` | Localização aproximada do visitante, pelo IP (dado da Cloudflare) | nunca |
