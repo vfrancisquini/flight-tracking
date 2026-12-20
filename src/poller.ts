@@ -12,7 +12,8 @@ export class Poller {
   constructor(
     private readonly task: () => Promise<void>,
     private readonly intervalMs = 10_000,
-    private readonly maxBackoffMs = 60_000,
+    private readonly retryMs = 5_000,
+    private readonly maxBackoffMs = 20_000,
   ) {
     document.addEventListener('visibilitychange', () => {
       if (!this.running) return;
@@ -59,7 +60,7 @@ export class Poller {
       void this.run();
       return;
     }
-    const delay = this.failures ? Math.min(this.intervalMs * 2 ** this.failures, this.maxBackoffMs) : this.intervalMs;
+    const delay = this.failures ? Math.min(this.retryMs * 2 ** (this.failures - 1), this.maxBackoffMs) : this.intervalMs;
     this.timer = setTimeout(() => void this.run(), delay);
   }
 

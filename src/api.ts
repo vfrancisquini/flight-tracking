@@ -14,6 +14,10 @@ export const DATA_MODE: 'proxy' | 'direct' = import.meta.env.VITE_DATA_MODE === 
 export interface LiveResult {
   aircraft: Aircraft[];
   provider: string;
+  /** Há quantos segundos a fonte deu estes dados. */
+  ageS: number;
+  /** A fonte falhou e estes são os últimos dados bons. */
+  stale: boolean;
 }
 
 /**
@@ -121,12 +125,17 @@ export async function fetchLive(q: LiveQuery): Promise<LiveResult> {
     const res = await fetch(`/api/live?${params}`, { signal: AbortSignal.timeout(15000) });
     if (res.status === 502) throw new Error('fonte de voos ocupada, tentando de novo');
     if (!res.ok) throw new Error(`Worker respondeu HTTP ${res.status}`);
-    return { aircraft: normalizeReadsb(await res.json(), receivedAt), provider: res.headers.get('x-provider') ?? '?' };
+    return {
+      aircraft: normalizeReadsb(await res.json(), receivedAt),
+      provider: res.headers.get('x-provider') ?? '?',
+      ageS: Number(res.headers.get('x-data-age')) || 0,
+      stale: res.headers.get('x-stale') === '1',
+    };
   }
   const { res, index } = await fetchFirstOk(TELEMETRY_PROVIDERS.map((p) => p.live(q))).catch((e: unknown) => {
     // Em modo direto, "Failed to fetch" quase sempre significa CORS bloqueado.
     throw new Error(`nenhuma fonte respondeu ao navegador (CORS ou rede): ${e instanceof Error ? e.message.split('\n')[1] ?? '' : ''}`);
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return { aircraft: normalizeReadsb(await res.json(), receivedAt), provider: TELEMETRY_PROVIDERS[index]?.name ?? '?' };
+  return { aircraft: normalizeReadsb(await res.json(), receivedAt), provider: TELEMETRY_PROVIDERS[index]?.name ?? '?', ageS: 0, stale: false };
 }

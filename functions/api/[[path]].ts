@@ -35,7 +35,7 @@ interface BudgetStore {
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
 }
 
-const USER_AGENT = 'radar-voos/0.1 (projeto pessoal, nao comercial)';
+const USER_AGENT = 'radar-voos/0.1 (projeto pessoal, nao comercial; +https://github.com/vfrancisquini/flight-tracking)';
 
 /** Segundos de cache na edge por tipo. */
 const TTL = { live: 5, lookup: 10, flight: 900 } as const;
@@ -84,7 +84,7 @@ export async function onRequestGet(ctx: Ctx): Promise<Response> {
   const cache = (caches as unknown as { default: Cache }).default;
   const key = new Request(url.toString(), { method: 'GET' });
   const hit = await cache.match(key);
-  if (hit) return hit;
+  if (hit) return withAge(hit);
   // Última resposta boa da telemetria, para aguentar 429 passageiros da fonte.
   const staleKey = segs[0] === 'live' ? new Request(`${url.origin}/__stale${url.pathname}${url.search}`, { method: 'GET' }) : null;
 
@@ -92,12 +92,14 @@ export async function onRequestGet(ctx: Ctx): Promise<Response> {
     const { res, index } = await fetchFirstOk(p.urls, {
       headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
     });
-    const out = new Response(await res.arrayBuffer(), {
+    const body = await res.arrayBuffer();
+    const out = new Response(body, {
       status: res.status,
       headers: {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': `public, max-age=${p.ttl}`,
         'x-provider': p.names[index] ?? '?',
+        'x-fetched-at': String(Date.now()),
       },
     });
     // 404 também é informação útil (ex.: hex desconhecido) — cacheia.
@@ -105,9 +107,9 @@ export async function onRequestGet(ctx: Ctx): Promise<Response> {
     if (staleKey && res.ok) {
       const headers = new Headers(out.headers);
       headers.set('cache-control', `public, max-age=${STALE_TTL}`);
-      ctx.waitUntil(cache.put(staleKey, new Response(out.clone().body, { headers })));
+      ctx.waitUntil(cache.put(staleKey, new Response(body, { headers })));
     }
-    return out;
+    return await withAge(out);
   } catch (e) {
     console.error(e);
     const stale = staleKey && (await cache.match(staleKey));
@@ -115,10 +117,19 @@ export async function onRequestGet(ctx: Ctx): Promise<Response> {
       const headers = new Headers(stale.headers);
       headers.set('cache-control', 'no-store');
       headers.set('x-provider', `${stale.headers.get('x-provider') ?? '?'} (dados em cache)`);
-      return new Response(stale.body, { headers });
+      headers.set('x-stale', '1');
+      return await withAge(new Response(await stale.arrayBuffer(), { headers }));
     }
     return json({ error: 'upstream_unavailable', detail: e instanceof Error ? e.message : String(e) }, 502);
   }
+}
+
+/** Junta a idade dos dados em segundos, medida aqui para não depender do relógio do visitante. */
+async function withAge(res: Response): Promise<Response> {
+  const headers = new Headers(res.headers);
+  const at = Number(headers.get('x-fetched-at'));
+  if (at) headers.set('x-data-age', String(Math.max(0, Math.round((Date.now() - at) / 1000))));
+  return new Response(await res.arrayBuffer(), { status: res.status, headers });
 }
 
 /** Reserva uma consulta no orçamento. Sem contador disponível não gasta: falha fechada. */

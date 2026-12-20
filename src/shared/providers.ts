@@ -38,7 +38,7 @@ export const TELEMETRY_PROVIDERS: TelemetryProvider[] = [
   {
     id: 'adsbfi',
     name: 'adsb.fi',
-    live: (q) => `https://opendata.adsb.fi/api/v2/lat/${c(q.lat)}/lon/${c(q.lon)}/dist/${d(q.distNm)}`,
+    live: (q) => `https://opendata.adsb.fi/api/v3/lat/${c(q.lat)}/lon/${c(q.lon)}/dist/${d(q.distNm)}`,
     callsign: (cs) => `https://opendata.adsb.fi/api/v2/callsign/${cs}`,
     hex: (h) => `https://opendata.adsb.fi/api/v2/hex/${h}`,
   },
@@ -71,24 +71,62 @@ export function parseLiveQuery(lat: unknown, lon: unknown, dist: unknown): LiveQ
 /** Status que justificam tentar o próximo fornecedor. */
 const RETRYABLE = (s: number) => s === 403 || s === 408 || s === 429 || s >= 500;
 
+/** Uma fonte que recusa (403) fica em pausa: insistir não ajuda e, no adsb.fi, conta para bloquear o IP. */
+const BLOCKED_PAUSE_MS = 10 * 60_000;
+/** Por host: até quando não pedir e porquê. Vive só na memória desta instância. */
+export const blocked = new Map<string, { until: number; why: string }>();
+
+/** As fontes aceitam cerca de 1 pedido por segundo: depois de um 429 basta esperar um pouco. */
+const RETRY_AFTER_429_MS = [1_200, 2_500];
+
+/** Início do corpo do erro, numa linha, para se perceber porque a fonte recusou. */
+async function reason(res: Response): Promise<string> {
+  const text = (await res.text().catch(() => '')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return text ? ` (${text.slice(0, 120)})` : '';
+}
+
 /**
  * Tenta cada URL por ordem e devolve a primeira resposta não-retentável
- * (2xx ou 4xx definitivo como 404). Lança erro se todas falharem.
+ * (2xx ou 4xx definitivo como 404). Se todas falharem, repete (duas vezes) a primeira
+ * que só estava ocupada (429). Lança erro se ainda assim nenhuma responder.
  */
 export async function fetchFirstOk(
   urls: string[],
   init: RequestInit = {},
   timeoutMs = 8000,
+  retryDelaysMs = RETRY_AFTER_429_MS,
 ): Promise<{ res: Response; index: number }> {
   const errors: string[] = [];
-  for (const [index, url] of urls.entries()) {
+  let busy = -1;
+  const attempt = async (index: number): Promise<Response | null> => {
+    const url = urls[index]!;
+    const host = new URL(url).host;
+    const block = blocked.get(host);
+    if (block && block.until > Date.now()) {
+      errors.push(`${url} → em pausa: ${block.why}`);
+      return null;
+    }
     try {
       const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-      if (!RETRYABLE(res.status)) return { res, index };
-      errors.push(`${url} → HTTP ${res.status}`);
+      if (!RETRYABLE(res.status)) return res;
+      const why = `HTTP ${res.status}${await reason(res)}`;
+      if (res.status === 403) blocked.set(host, { until: Date.now() + BLOCKED_PAUSE_MS, why });
+      if (res.status === 429 && busy < 0) busy = index;
+      errors.push(`${url} → ${why}`);
     } catch (e) {
       errors.push(`${url} → ${e instanceof Error ? e.message : String(e)}`);
     }
+    return null;
+  };
+
+  for (const index of urls.keys()) {
+    const res = await attempt(index);
+    if (res) return { res, index };
+  }
+  for (const delay of busy >= 0 ? retryDelaysMs : []) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    const res = await attempt(busy);
+    if (res) return { res, index: busy };
   }
   throw new Error(`Todas as fontes falharam:\n${errors.join('\n')}`);
 }
